@@ -6,6 +6,7 @@ import argparse
 import torch
 import logging
 import sys, os
+import unsloth
 
 import json
 import yaml
@@ -16,7 +17,7 @@ import re
 from datasets import Dataset, load_dataset
 
 
-logging.basicConfig(level=logging.INFO, filename='search.log', filemode='a', format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO, filename='search.log', filemode='a', format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', force=True)  # Force reconfiguration of logging to ensure our settings are applied
 logger = logging.getLogger(__name__)
 logger.info("===== Starting Search Script. =====")
 
@@ -43,7 +44,7 @@ def _common_args(parser):
 
 def _search_args(parser):
     g = parser.add_argument_group("Search arguments", "Arguments for searching dataset(s) for relevant conversations.")
-    g.add_argument("--template-set",help="which template set to use for searching",choices=["AIPV_TEMPLATES", "BROAD_TEMPLATES", "TEST_TEMPLATES"],default="BROAD_TEMPLATES")
+    g.add_argument("--template-set",help="which template set to use for searching",choices=["AIPV_TEMPLATES", "BROAD_TEMPLATES", "TEST_TEMPLATES", "WHEEL_TEMPLATES", "FINAL_TEMPLATES"],default="BROAD_TEMPLATES")
     g.add_argument("--validate-regex",help="whether to test regex compilation for all templates before searching",action="store_true")
     g.add_argument("--country", help="whether the search should be contained to a particular country",type=str, default=None)
     g.add_argument("--data-limit",help="maximum number of instances you want to take", type=int, default=None)
@@ -163,7 +164,7 @@ def main():
                     if conv_id is not None:
                         keep_dict[conv_id] = data
                 except json.JSONDecodeError as e:
-                    logger.error(f"JSON decode error for line: {line}. Error: {e}")
+                    logger.error(f"JSON decode error for conv_id {conv_id}: {e}")
 
         ## Delete categories not in the sets to avoid unnecessary counting
         match_counts = {label: 0 for label in template_info["templates"].keys()}
@@ -177,7 +178,7 @@ def main():
         logger.info(f"Match counts: {match_counts}")
 
 
-        ## Loading as a Huggingface dataset for filtering
+        ## Loading as a Huggingface dataset for filtering to maintain consistency with filtering over original datasets 
         dataset = load_dataset("json", data_files=search_output_file_path, split="train")        
 
 
@@ -204,20 +205,23 @@ def main():
         if args.filter_output_file:
             filter_output_file_path = os.path.join(args.output_dir, args.filter_output_file)
         else:
-            filter_output_file_path = os.path.join(args.output_dir, f"filtered_{args.dataset}.json")
+            filter_output_file_path = os.path.join(args.output_dir, f"filtered_{args.dataset}.jsonl")
         logger.info("Filtering matched conversations for relevancy using an LLM")
-        if args.dataset == "wildchat":
-            id_column = "conversation_hash"
-        elif args.dataset == "lmsys-chat":
-            id_column = "conversation_id"
+        if args.no_search:
+            if args.dataset == "wildchat":
+                id_column = "conversation_hash"
+                id_column = "conversation"
+            elif args.dataset == "lmsys-chat":
+                id_column = "conversation_id"
+                conversation_column = "conversation"
+        else:
+            id_column = "id"
+            conversation_column = "Conversation"
         try:
-           run_filter(dataset=dataset, id_column = id_column, model_name=args.filter_model, turn_len_limit=args.filter_turn_len_limit, conv_turn_limit=args.filter_conv_turn_limit,output_file=filter_output_file_path, resume=args.resume_filter, data_limit=args.filter_data_limit, batch_size=args.filter_batch_size, conversation_column="conversation")
+           run_filter(dataset=dataset, id_column = id_column, model_name=args.filter_model, turn_len_limit=args.filter_turn_len_limit, conv_turn_limit=args.filter_conv_turn_limit,output_file=filter_output_file_path, resume=args.resume_filter, data_limit=args.filter_data_limit, batch_size=args.filter_batch_size, conversation_column=conversation_column)
         except ValueError as e:
             logger.error(f"Filtering failed: {e}")
-            print(f"Filtering failed: {e}")
-
-    dataset = load_dataset("allenai/wildchat-4.8m-full", split="train", streaming=True)
-        
+            print(f"Filtering failed: {e}")        
 
 
 if __name__ == "__main__":

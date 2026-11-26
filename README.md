@@ -8,6 +8,8 @@ You must export HF_TOKEN to environment.
 
 # WIP
 
+Filter is currently reading input as individual letters not whole conversations, fix 
+
 ## To do
 
     - [x] Don't run evaluate on empty file
@@ -15,8 +17,8 @@ You must export HF_TOKEN to environment.
     - [x] For love of god, add ability to save and resume search 
     - [x] Add ability to resume filtering (e.g. split filter into n number of filtering tasks)
     - [x] Add ability to handle arbitrary number of category sets where the conversation must match all n categories to be included
-    - [ ] Tidy up how the user can specify the distance between matches (currently hard coded)
-    - [ ] Tidy up how labeling, filtering and saving are handled 
+    - [x] Tidy up how the user can specify the distance between matches (currently hard coded)
+    - [x] Tidy up how labeling, filtering and saving are handled 
 
 ## Using Model
 

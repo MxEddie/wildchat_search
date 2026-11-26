@@ -17,7 +17,12 @@ BATCH_SIZE = 1000  # Conversations per batch; progress is saved after every batc
 
 
 def _atomic_write(path, text):
-    """Atomically overwrite a file."""
+    """Atomically overwrite the output file and record progress.
+    
+    Parameters:
+        output_file (str): The path to the output file.
+        text (str): The text content to write to the output file.
+    """
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         f.write(text)
@@ -26,11 +31,25 @@ def _atomic_write(path, text):
     os.replace(tmp, path)
 
 def save_progress(output_file, next_index, offset):
-    """Atomically record the next dataset index and the matching output file size in bytes."""
+    """Atomically record the next dataset index and the matching output file size in bytes.
+    
+    Parameters:
+        output_file (str): The path to the output file.
+        next_index (int): The next index in the dataset to process.
+        offset (int): The current size of the output file in bytes.
+    """
     _atomic_write(output_file + ".progress", f"{next_index} {offset}")
 
 def load_progress(output_file, resume) -> tuple[int, int]:
-    """Return (next_index, output_offset) to resume from, or (0, 0) if not resuming."""
+    """Load progress from a previous run, if available and requested.
+    
+    Parameters:
+        output_file (str): The path to the output file.
+        resume (bool): Whether to attempt to resume from a previous run.
+
+    Returns:
+        tuple[int, int]: A tuple containing the next index and output offset.
+    """
     if resume:
         try:
             with open(output_file + ".progress") as f:
@@ -45,19 +64,33 @@ def load_progress(output_file, resume) -> tuple[int, int]:
 
 def search_conversation(example: dict, datasetname: str, template_info: dict, turn_len_limit:Optional[int]=None, conv_len_limit:Optional[int]=None) -> Optional[tuple[str, dict]]:
     """Search a single conversation for matches to the provided templates. 
+
+    Parameters:
+        example (dict): A single conversation example from the dataset.
+        datasetname (str): Name of dataset being searched.
+        template_info (dict): Dictionary containing the templates to search for.
+        turn_len_limit (Optional[int]): Maximum number of turns to consider in the conversation.
+        conv_len_limit (Optional[int]): Maximum length of the conversation to consider, in turns.
     
     Returns:
-        tuple[str, dict]: A tuple containing the conversation ID and the match information, if a match is found, else None."""
+        tuple[str, dict]: A tuple containing the conversation ID and the match information, if a match is found, else None.
+    """
     conv = FormattedConversation(example,datasetname)
     match = conv.match_phrase(template_info, turn_len_limit=turn_len_limit, conv_len_limit=conv_len_limit) 
     if match:
-        return (conv.id, {"Conversation": conv.conversation, "Model": conv.model, "Hashed IP": conv.ip, **match})
+        return {"id": conv.id, "Conversation": conv.conversation, "Model": conv.model, "Hashed IP": conv.ip, **match}
     return None
 
 def search_batch(batch: dict, country: Optional[str], **search_kwargs) -> dict:
     """Map function: regex-search one batch (dict of column -> list) of conversations.
 
-    Returns a single output row for the batch: the number of conversations
+    Parameters:
+        batch (dict): A batch of conversations, where each key is a column name and each value is a list of values for that column.
+        country (Optional[str]): If provided, only conversations from this country will be searched.
+        **search_kwargs: Additional keyword arguments to pass to the search_conversation function e.g. turn_len_limit.
+
+    Returns:
+        dict: A single output row for the batch: the number of conversations
     processed and the matches as newline-separated JSON lines.
     """
     keys = list(batch.keys())
@@ -69,7 +102,7 @@ def search_batch(batch: dict, country: Optional[str], **search_kwargs) -> dict:
             if example.get("language") == "English" and (country is None or example.get("country") == country):
                 hit = search_conversation(example, **search_kwargs)
                 if hit:
-                    lines.append(json.dumps({"id": hit[0], **hit[1]}, ensure_ascii=False))
+                    lines.append(json.dumps(hit, ensure_ascii=False))
         except Exception as e:
             module_logger.error(f"Error processing conversation: {e}")
     return {"n": [n], "hits": ["\n".join(lines)]}

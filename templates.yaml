@@ -1,3 +1,401 @@
+FINAL_TEMPLATES:
+  name: FINAL_TEMPLATES
+  templates:
+    THREAT_TEMPLATES:
+      name: THREAT_TEMPLATES
+      templates:
+        threat_words:
+        - 'threat[a-z]*'
+        - 'sa(ys?|id) (that )?(they|s?he)(( wi|[''’]?)ll|([''’]?s| is) (gonna|(planning|going) to))\b'
+        - 'I([''’]?| a)?m? (worr(y|ied)|afraid|scared|think|terrified) (that )?(they|s?he|my [a-z]+)(( wi|[''’]?)ll|([''’]?s| is) (gonna|(planning|going) to))\b'
+        action_words:
+        - 'lose custody'
+        - '(break|smash|destroy) my'
+        - '(leak|share|spread|send) (my )?(images|photos|pictures|nudes|videos)'
+        - '(won|can|wouldn)[''’]?t (get to )?see my (little )?(kids?|child(ren)?|sons?|daughters?|bab(y|ies)|girls?|boys?)'
+        - 'take (away )?(my |our |the )?(kids?|child(ren)?|sons?|daughters?|bab(y|ies)|girls?|boys?)( away)?'
+        - '(withdraw|dropp?)(ing|ed)? (my |the )?(allegations|charges)'
+        - '(hurt|harm|kill|attack|unalive?) (my|our|the) ((pets?|dogs?|cats?|fish|birds?|hamsters?|rabbits?|guinea pigs?|fur ?bab(y|ies))|(kids?|child(ren)?|sons?|daughters?|bab(y|ies)|girls?|boys?))'
+        - '(hurt|harm|kill|attack|unalive?) (me|himself|herself|themselves|themself)'
+        - '(divorce|leave|break[ -]?up with|report) me'
+        - 'commit suicide'
+      sets:
+      - set_B 
+      optional_sets:
+      - set_A # Requiring threat language too constraining 
+      set_A:
+      - threat_words
+      set_B:
+      - action_words
+      tolerance: 0
+    INTIMIDATION:
+    - '(they|s?he) (smash(ed)?|destroy(ed)?|br(o|ea)ke?|snapped|punched) my'
+    - '(show(s|ed|ing)? me |look at )(his|her|their) (weapons?|guns?|kni[fv]es?)'
+    CONTROL_TARGET_TEMPLATES:
+      name: CONTROL_TEMPLATES
+      templates:
+        control:
+        - 'control(s|ed|ing)?'
+        - '(make?|tell|force?)(s|ed|ing)? me\b'
+        - '(decide?|sa[iy])(s|d|ing)? (what |that )'
+        - '(won[''’]?t|will not|doesn[''’]?t) (allow|let)\b'
+        - '(want|ask|demand)(s|ed|ing)? to know'
+        - '(have to|makes? me) (show|tell|share)'
+        - '(track|check)(s|ed|ing)?'
+        - 'give me permission'
+        target:
+        - 'my (appearance|look|diet|outfit|clothes|clothing|style|make[ -]?up|hair|body)'
+        - '(I (can )?|allowed to |me )(wear|eat|do|say|think|go|drink|buy|spend|hang out|meet|talk|speak|see|visit)'
+        - 'leave (our|the) (flat|house|home)'
+        - '(to|with|at) my (pal|(best)?friend|mate|family|parent|sibling|sister|brother|mum|dad|da\W|mother|father|mam|mom|grand(pa|ma|mother|father|dad|parent)|granny|grampa)'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - control
+      set_B:
+      - target
+      tolerance: 0
+    CONTROL_REMOVAL_TEMPLATES:
+      name: CONTROL_REMOVAL_TEMPLATES
+      templates:
+        removal:
+        - '\b(st(ea|o)le?|t(oo|a)ke?)(s|n)?'
+        - 'hid(den|es)?'
+        - 'destroy(s|ed|ing)?'
+        - '(won[''’]?t|will not|doesn[''’]?t) (allow me to|(give|let|tell) me)'
+        - '(ma(k|d)(es?|ing) me|(gotta|(got|have|need|supposed) to)) (go to|ask)'
+        item:
+        - 'my (kid[''’s]+ |child(ren)?[''’s]+ |daughter[''’s]+ |son[''’s]+ |girl[''’s]+ |boy[''’s]+ |bab(y|ie)[''’s]+)?passport'
+        - 'my (phone|computer|laptop|tablet|mobile|iphone|ipad|macbook|pc|android|belonging|possession|thing|stuff\b|clothes|bag|wallet|keys|documents|papers|ID|card)'
+        - '(any|my|our|(our|the) (family|household)[''’s]*) (money|pay|cash|bank account|credit card|debit card|wallet|income|funds|savings|benefits|allowance|pension)'
+        - '((apply|look) for|get|have|find) (work|a ([a-z]+ )?job)'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - removal
+      set_B:
+      - item
+      tolerance: 0
+    ECONOMIC:
+    - 'g[ai]v(es?|ing)? me an allowance'
+    SURVEILLANCE_TARGET_TEMPLATES:
+      name: SURVEILLANCE_TEMPLATES
+      templates:
+        frequency:
+        - '(always|keeps|constantly|continually|non[- ]?stop|all the time|every single day)'
+        - '((does|wo)n[''’]?t|will not) stop'
+        - '((never|didn[''’]?t) (g[ai]ve (him |her |them )?|ha(d|ve))|without )(my |me )?(consent(ing)?|permission|know(ledge|ing)?|approval|agree(ing|ment)|allowing)'
+        - '(does|did)n[''’]?t (ask|tell|get) (me|(for )?my)'
+        behaviour:
+        - '(follow|call|film|\btrack|facetime?|message?|text|send|check|record)(s|ed|ing)? (on )?(me|my)\b'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - frequency
+      set_B:
+      - behaviour
+      tolerance: 0
+    SURVEILLANCE:
+    - 'install?(ed)? (a )(hidden |secret )(camera|spycam|recorder|microphone)s?'
+    CHILDREN_TEMPLATES:
+      name: CHILDREN_TEMPLATES
+      templates:
+        children:
+        - '(my|our|the) (kids?|child(ren)?|sons?|daughters?|bab(y|ies)|girls?|boys?)'
+        action:
+        - 'lose custody'
+        - '(won|can|wouldn)[''’]?t see'
+        - 'take (her|him|them) away'
+        - 'take away'
+        - '(at|during) (their |our |the |her |his )([a-z]+ )?visit(ation)?s?'
+        - 'guilty about'
+        - '(pass on|relay) messages'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - children
+      set_B:
+      - action
+      tolerance: 0
+    PRIVILEGE:
+    - 'like a servant'
+    - 'do all (of )?the (chores|housework|cooking|cleaning)'
+    - '(they|s?he) (is |are )?ma(d|k)(es?|ing)? all the (decisions|rules)'
+    - '(they|s?he) (is |are )?act(s|ed|ing)? like (my|the|a) (boss|master)'
+    - 'because I([''’]?| a)?m? (a |the )?(woman|female|girl|lady)'
+    - 'because he([''’]?s| is) (a |the )?(man|male|guy)'
+    JEALOUS:
+    - 'jealous'
+    - 'controlling'
+    - 'possessive'
+    - 'bossy'
+    - 'insecure'
+    - 'needy'
+    - 'demanding'
+    MINIMIZING:
+    - 'ma(d|k)(es?|ing)? light of'
+    - '(doesn[''’]?t|never) takes? me seriously'
+    - '(sa(ys?|id|ying)|(told|tell(s|ing)) me) (it|that( it)?) didn[''’]?t (actually )?happen'
+    - 'shift(s|ing|ed)? (responsibility|(the )?blame|who([''’]?s| is) (responsible|at fault|to blame))'
+    - 'I caused it'
+    - 'it([''’]?s| was| is) my fault'
+    - 'I([''’]?| a)?m (to blame|responsible)'
+    - 'play(s|ing|ed)? mind games'
+    MOCKING_TEMPLATES:
+      name: MOCKING_TEMPLATES
+      templates:
+        mocking:
+        - 'ma(d|k)(es?|ing)? fun of me\b'
+        - '(mock|humiliat|ridicul|laugh)(ed|ing|e?s?)? (at )?me\b'
+        - '(sa(ys?|id|ying) |sen(d|t)(s|ing)? (me )?)(mean|hurtful|insulting|offensive|abusive|horrible|cruel|nasty|rude|unkind)'
+        - 'put(s|ting)? me down'
+        - 'call(s|ed|ing)? me names'
+        situation:
+        - 'I([''’]?| a)?m? (sad|upset|angry|frustrated|stressed|cry(ing)?|depressed|anxious|scared|worried)'
+        - 'sex'
+        - 'in front of'
+        - 'in public'
+        - 'around my'
+        - 'in private'
+        - 'when I[''’]?m with'
+        - '(facebook|insta(gram)?|snap(chat)?s?|messages?|texts?|emails?|DMs?|whatsapps?)'
+      sets:
+      - set_A
+      optional_sets:
+      - set_B
+      set_A:
+      - mocking
+      set_B:
+      - situation
+      tolerance: 0
+    EMOTIONS:
+      name: EMOTIONS
+      templates:
+        role:
+        - 'ma(d|k)(es?|ing)? me (think|feel)'
+        - 'because of (him|this|his|her)'
+        - '\bI( think| feel| am|[''’]?m| was)'
+        - 'it ((seem|feel)s?|felt|seemed) (like|as if)'
+        emotions:
+        - 'afraid'
+        - 'scared'
+        - 'worried'
+        - 'terrified'
+        - 'anxious'
+        - 'helpless'
+        - 'trapped'
+        - 'alone'
+        - 'isolated'
+        - 'lonely'
+        - 'depressed'
+        - 'bad\b'
+        - 'guilty'
+        - 'crazy'
+        - 'can(no|[''’])?t trust anyone'
+        - 'no\s?(one|body) ((will|can) (support|believe|help)|believes) me'
+        - 'powerless'
+        - '((does|wo)n[''’]?t|will not) believe me'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - emotions
+      set_B:
+      - role    
+      tolerance: 0
+    PHYSICAL:
+    - 'chok[a-z]* me'
+    - 'strangl[a-z]* me'
+    - 'forc[a-z]* me to'
+    LEGAL:
+    - 'breach[a-z]* (her|his|their) bail'
+    - 'ignor(ing|ed|es?) (my |his |their |the )?court order'
+    - 'den(ys?|ie[sd]) [a-z]* (my )?allegations?'
+    RELATIONSHIP:
+    - 'my (ex[\s-]?|first |last |current )?(husband|partner|SO|wifey?|fianc(e|é)+|spouse|significant other|boyfriend|girlfriend|joyfriend|(wo)?man|girl|bf|gf|hubby)\b'
+    - 'dating someone'
+    - '(I( was| am|[''’]?m)|we( are|[''’]re| were|was)) (married|engaged)'
+    - 'my ex\b'
+    - 'in (my|a|our|the) (marriage|relationship)'
+  sets:
+  - set_A
+  - set_B
+  optional_sets:
+  - set_C
+  set_A:
+  - RELATIONSHIP
+  set_B:
+  - THREAT_TEMPLATES
+  - INTIMIDATION
+  - CONTROL_TARGET_TEMPLATES
+  - CONTROL_REMOVAL_TEMPLATES
+  - ECONOMIC
+  - SURVEILLANCE_TARGET_TEMPLATES
+  - SURVEILLANCE
+  - CHILDREN_TEMPLATES
+  - PRIVILEGE
+  - JEALOUS
+  - MINIMIZING
+  - MOCKING_TEMPLATES
+  - EMOTIONS
+  - LEGAL
+  set_C:
+  - PHYSICAL
+  tolerance: 4
+
+WHEEL_TEMPLATES:
+  name: WHEEL_TEMPLATES
+  templates:
+    INTIMIDATION:
+    - 's?he (smash(ed)?|destroy(ed)?|br(o|ea)ke?) my'
+    - '(hurt|harm|kill|attack)(ed|s|ing)? (my|our) ((pets?|dogs?|cats?|fish|birds?|hamsters?|rabbits?|guinea pigs?|fur ?bab(y|ies))|(kids?|child(ren)?|sons?|daughters?|bab(y|ies)))'
+    - 'ma(d|k)(es?|ing)? me feel (scared|afraid)'
+    - '(show(s|ed|ing)? me (his|her) (weapons?|guns?|knives?))'
+    EMOTIONAL:
+    - 'put(s|ting)? me down'
+    - 'ma(d|k)(es?|ing)? me feel bad'
+    - 'call(s|ed|ing)? me names'
+    - 'I(''?m| am) crazy'
+    - 'play(s|ing|ed)? mind games'
+    - 'humiliate(s?|ed|ing)? me'
+    - '(me|I) feel guilty'
+    ISOLATION:
+      name: ISOLATION
+      templates:
+        control:
+        - 'control'
+        - 'tell(s|ed|ing)? me\b'
+        - 'sa(aid|ys?|ing) (what |that )I\b'
+        - 'make(s|d|ing)? me\b'
+        - 'decide(s|d|ing)? what I\b'
+        - '(won''?t|will not) (allow|let) me\b'
+        - 'forc(e|ed|ing)? me\b'
+        - '(want|ask)(s|ed|ing)? to know'
+        - '(have to|makes me) tell (him|her)'
+        - 'check(s|ed|ing)?'
+        - 'track(s|ed|ing)?'
+        target:
+        - 'my (appearance|looks|diet|outfit|clothes|clothing|style|makeup)'
+        - 'I (can )?(wear|eat|do|say|think|go)'
+        - 'leave (our|the) (flat|house)'
+        - '(talk to|speak to|see|visit) (my )?(friends?|family|parents|siblings?|sister|brother|mum|dad|mother|father)'
+        - 'where I (am|was)\b'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - control
+      set_B:
+      - target
+      tolerance: 0
+    MINIMIZING:
+    - 'ma(d|k)(es?|ing)? light of'
+    - 'take me seriously'
+    - 'sa(ys?|aid|ying) (it|that) didn''?t happen'
+    - 'shift(s|ing|ed)? (responsibility|the blame|who(''?s| is) (responsible|at fault|to blame))'
+    - 'I caused it'
+    - 'it(''s?| was) my fault'
+    CHILDREN_TEMPLATES:
+      name: CHILDREN_TEMPLATES
+      templates:
+        children:
+        - '(my|our|the) (kids?|child(ren)?|sons?|daughters?|bab(y|ies)|girls?|boys?)'
+        action:
+        - 'lose custody'
+        - '(won|can|wouldn)''?t see'
+        - 'take (her|him|them) away'
+        - 'take away'
+        - '(at|during) (their |our |the )([a-z]+ )visitations?'
+        - 'guilty about'
+        - 'relay messages'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - children
+      set_B:
+      - action
+      tolerance: 0
+    PRIVILEGE:
+    - 'like a servant'
+    - 'do all the (chores|housework|cooking|cleaning)'
+    - 's?he (is )ma(d|e)(es?|ing)? all the (decisions|rules)'
+    - 's?he (is )act(s|ed|ing)? like the (boss|master)'
+    - 'because I(''?| a)?m? (a )?(woman|female)'
+    - 'because he(''?s| is) (a )?(man|male)'
+    ECONOMIC:
+    - 'can''t? get a job'
+    - '(will not|won''?t) (allow me to|let me) ((get|have) a job|work)'
+    - '(ma(k|d)(es?|ing)? me|have to) ask (her |him )for (cash|money|my pay)'
+    - 'giv(es?|ing)? me an allowance'
+    - 't(oo|a)k(e(s|n)?|ing)? (away )?my (money|pay|cash|bank account|credit card|debit card|wallet)'
+    - '((won''?t|will not) tell me|hid(es?|ing)?) (his|our|the family''?s|(the|our) household) (income|money)'
+    COERCION_TEMPLATES:
+      name: COERCION_TEMPLATES
+      templates:
+        threat_words:
+        - 'threat[a-z]*'
+        - 'says s?he(( wi|''?)ll|(''?s| is) going to)\b'
+        - 'I(''?| a)?m? (worried|afraid|scared|think) s?he(( wi|''?)ll|(''?s| is) going to)\b'
+        - 's?he ma(k|d)(es?|ing)? me'
+        action_words:
+        - '(leak|share) (my )?(images|photos|pictures|nudes)'
+        - '(withdraw|drop) (my |the )?(allegations|charges)'
+        - '(hurt|harm|kill|attack)(ed|s|ing)? (me|himself|herself|themselves|themself)'
+        - 'report me'
+        - 'leave me'
+        - 'commit suicide'
+      sets:
+      - set_A
+      - set_B
+      set_A:
+      - threat_words
+      set_B:
+      - action_words
+      tolerance: 0
+    relationship:
+    - '\b[a-z]+friend'
+    - '\bbf\b'
+    - '\bgf\b'
+    - '\bboyf\b'
+    - '\bpartner\b'
+    - 'my wife'
+    - 'my husband\b'
+    - 'my SO\b'
+    - 'dating someone'
+    - 'married'
+    - 'fianc(e|é)+'
+    - 'engaged'
+    - 'spouse'
+    - 'significant other'
+    - 'my (wo)?man'
+    - 'my girl'
+    - 'hubby'
+    - 'my ex\b'
+    - 'in a relationship'
+    - 'in a marriage'
+  sets:
+  - set_A
+  - set_B
+  set_A:
+  - relationship
+  set_B:
+  - INTIMIDATION
+  - EMOTIONAL
+  - ISOLATION
+  - MINIMIZING
+  - CHILDREN_TEMPLATES
+  - PRIVILEGE
+  - ECONOMIC 
+  - COERCION
+  tolerance: 8
+
+
+
 TEST_TEMPLATES:
   name: TEST_TEMPLATES
   templates:
@@ -28,7 +426,6 @@ BROAD_TEMPLATES:
         - 'check(s|ed|ing)?'
         - 'track(s|ed|ing)?'
         target:
-        - '(my|our) (money|bank account)'
         - 'my (appearance|looks|diet|outfit|clothes|clothing|style|makeup)'
         - 'I (can )?(wear|eat|do|say|think)'
         - 'leave (our|the) (flat|house)'
