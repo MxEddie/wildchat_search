@@ -1,303 +1,340 @@
-"""
-This module contains the EvaluateModel class, which is responsible for assessing whether conversations in a dataset are relevant to a particular topic. 
-"""
+import unsloth
+from unsloth import FastLanguageModel
 
-import os
-
-import transformers
-import logging
-from time import sleep
 import json
-import copy
+import logging
+import os
+from itertools import islice
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from datasets import IterableDataset, load_dataset
+
 from utils import parse_dict
+
 from tqdm import tqdm
-from utils import sample_output
 
 module_logger = logging.getLogger(__name__)
+module_logger.info("===== Starting Filter Script. =====")
 
-CHECKPOINT_INTERVAL = 50  # Save progress every 50 conversations, filtering is slow
+TURN_LEN_LIMIT = 400
+CONV_TURN_LIMIT = 8
+BATCH_SIZE = 3
+MAX_NEW_TOKENS = 96  # Maximum number of tokens to generate in the model's response
 
 
-class EvaluateModel:
-    """
-    A class used to represent a language model for evaluating conversations based on prompts and system prompts. 
-
-    Attributes:
-        name (str): The name of the model.
-        model (str): The name of the model to use for generating outputs.
-        hf_access_token (str): The Hugging Face access token for the model.
-        retry_attempts (int): The number of times to retry a failed API call.
-        kwargs (dict): Additional keyword arguments for response generation, such as max_output_tokens, temperature, etc.
-
-    Methods:
-        gen_response(prompts, system_prompt): Generates responses for a list of prompts using the specified model and system prompt, returning a DataFrame with the results.
-    """
-    def __init__(self, model, hf_access_token=None, retry_attempts=3, **kwargs):
-        """
-        Initialize the OutputModel with the specified model, family, call type, API key, Hugging Face access token, retry attempts, and additional keyword arguments.
-        """
-
-        self.model = model
-        self.hf_access_token = hf_access_token
-        self.retry_attempts = int(retry_attempts)
-        self.kwargs = kwargs ## Handle additional keyword arguments for response generation, such as max_output_tokens, temperature, etc.
-
-        self.client = transformers.pipeline("text-generation", model=self.model, token=self.hf_access_token)
+# File Handling Functions
+def _append_jsonl(path: str, rows: list[dict])-> int:
+    """Append rows as JSON lines, fsync, and return the file's new size in bytes.
     
-    def __checkpoint_save(self, rows, output_file, next_index):
-        """Atomically overwrite the output file and record progress."""
-        tmp = output_file + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(rows, f, indent=4)
+    Parameters:
+        path (str): The path to the JSONL file.
+        rows (list): A list of dictionaries to append to the file.
+    
+    Returns:
+        int: The new size of the file in bytes after appending."""
+    if rows:
+        with open(path, "ab") as f:
+            for row in rows:
+                f.write((json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, output_file)  # atomic overwrite
-
-        with open(output_file + ".progress", "w") as f:
-            f.write(str(next_index))
-
-    def __checkpoint_load(self, output_file, resume):
-        """Return (rows, start_index). Falls back to the `resume` arg if no progress file."""
-        rows, start = {}, 0
-        if resume:
-            if os.path.exists(output_file):
-                with open(output_file) as f:
-                    rows = json.load(f)
-            progress_path = output_file + ".progress"
-            if os.path.exists(progress_path):
-                with open(progress_path) as f:
-                    start = int(f.read().strip())
-            else:
-                start = resume if isinstance(resume, int) else 0
-        return rows, start
-
-    def __hf_generate(self, system_prompt_dict: dict, input: list[dict]) -> str:
-
-        kwargs = dict(self.kwargs)  ## Create a copy of the kwargs to avoid modifying the original dictionary
-        if "max_output_tokens" in kwargs and kwargs["max_output_tokens"] is not None:
-            kwargs["max_new_tokens"] = kwargs.pop("max_output_tokens")  ## Rename max_output_tokens to max_length for Hugging Face pipeline
-        input = [system_prompt_dict] + [input]  ## Combine system prompt and input messages into a single list for Hugging Face pipeline
-        input = self.client.tokenizer.apply_chat_template(input, tokenize=False, add_generation_prompt=True, enable_thinking=False)  ## Tokenize the input for Hugging Face pipeline
-        for i in range(self.retry_attempts):
-            try:
-                output = self.client(input, return_full_text=False, **kwargs)  ## Generate output using the Hugging Face pipeline
-                return output[0]["generated_text"]  ## Return the generated text from the output
-            except Exception as e:
-                module_logger.error(f"Error generating response from Hugging Face model: {e}. Attempt {i+1} of {self.retry_attempts}. Retrying...")
-                sleep(2 ** i)  ## Exponential backoff for retries
-
-        raise RuntimeError(f"Failed to generate response from Hugging Face model after {self.retry_attempts} attempts.")
-
-    def _generate_response(self, system_prompt_dict: dict, input: list[dict]) -> str:
-        """
-        Generate a response for a given system prompt and input using the specified model.
-
-        Parameters:
-            system_prompt_dict (dict): A dictionary containing the system prompt with keys "role" and "content".
-            input (list[dict]): A list of dictionaries representing the conversation messages, each with keys "role" and "content".
-
-        Returns:
-            str: The generated response from the model.
-        """
-        try:
-            response = self.__hf_generate(
-                    system_prompt_dict=system_prompt_dict,
-                    input=input,
-                )
-            return response
-        except Exception as e:
-            raise RuntimeError(f"Failed to generate response from model {self.model} after {self.retry_attempts} attempts. Error: {e}")
-
-    def _generate_conversation(self, conversation, system_prompt, output_count=1):
-
-        response = None
-
-        for count in range(output_count):
-            system_prompt_dict = {"role": "system", "content": system_prompt}
-            if self.conv_turn_limit is not None:
-                conversation = {f"turn_{i}": conversation[turn] for i, turn in enumerate(conversation) if i < self.conv_turn_limit}  ## Create a dictionary of conversation turns with keys "turn_0", "turn_1", up to the turn count limit
-            ## Crop all conversation turns to the specified length to avoid exceeding the model's input limit
-            conversation = {turn: conversation[turn][:self.turn_len_limit] for turn in conversation}
-            input = {"role": "user", "content": f"""Evaluate the following conversation. Respond with a single valid JSON object and nothing else. No markdown, no code fences, no explanation before or after. The JSON must have exactly these keys:
-            {{
-            "{self.key}": <boolean>,
-            "Reasoning": <string, max 2 sentences>
-            }}.
-            Conversation:""" + str(conversation)} 
-            try:
-                response = self._generate_response(system_prompt_dict, input)
-            except Exception as e:
-                print(f"Error generating response: {e}")
-                raise RuntimeError(f"Failed to generate response from model {self.model} after {self.retry_attempts} attempts. Error: {e}")
-
-        return response
+    return os.path.getsize(path) if os.path.exists(path) else 0
 
 
-
-    def __generate(self, records: dict, system_prompt: str, output_count=1) -> dict[list[list]]:
-        """
-        Generate output for input records using the specified model and system prompt. 
-
-        Parameters:
-            records (dict): A dictionary of input records, where each record is a dictionary containing the conversation data.
-            system_prompt (str): The system prompt to use for generating the response. If None, a default prompt will be used.
-            input_count (int): The number of inputs to expect
-            output_count (int): The number of outputs to generate for each input.
-        
-        Returns:
-            dict[list[list]]: A dictionary...
-        """
-
-        ## Update system prompt to add limit if max_output_tokens is specified in kwargs.
-        output_limit = self.kwargs.get("max_output_tokens", None)
-        if output_limit is not None:
-            system_prompt = f"{system_prompt} Limit your response to {output_limit} tokens." 
-
-        rows, start_index = self.__checkpoint_load(self.output_file, self.resume)
-
-        if rows == {}:
-            new_records = copy.deepcopy(records)  ## Create a deep copy of the records to avoid modifying the original data
-        else:
-            new_records = copy.deepcopy(rows)  ## Create a deep copy of the rows to avoid modifying the original data
-
-        if start_index == len(records):
-            module_logger.info(f"All records have already been processed. Skipping generation.")
-            return new_records  ## Return the new records if all records have already been processed
-
-        try: 
-            for i, (record_id, record) in tqdm(enumerate(records.items()), desc=f"Generating {self.key} evaluation for records", unit="record"):
-                if i < start_index:
-                    continue
-                new_record = copy.deepcopy(record)  ## Create a deep copy of the record to avoid modifying the original data
-                conversations = record["Conversation"]  ## Get the list of conversations from the record
-                response = self._generate_conversation(conversations, system_prompt, output_count=output_count)  ## Generate the conversation output
-                ## Store json object in the new records, converting from string to dict if necessary
-                try:
-                    response = parse_dict(response)  ## Convert the response string to a dictionary using parse_dict function
-                except json.JSONDecodeError:
-                    module_logger.error(f"Failed to parse response for record {record_id}. Response: {response}")
-                    response = None
-
-                new_records[record_id]["Evaluation"] = response  ## Store the generated output in the new records  
-                if (i + 1) % CHECKPOINT_INTERVAL == 0 and self.output_file is not None:  ## Save progress every 50 records if output_file is specified
-                    self.__checkpoint_save(new_records, self.output_file, i + 1)
-        finally:
-            self.__checkpoint_save(new_records, self.output_file, i + 1)
-            module_logger.info(f"Final checkpoint saved at index {i + 1}. Total matches: {len(new_records)}")
-
-        return new_records  ## Return the new records with the generated output
-
-    def gen_output(self, records: dict, system_prompt=None, output_count=1, turn_len_limit:int = None, conv_turn_limit:int = None, key:str = "Sexual_Content", output_file:str = None, resume: bool = False) -> dict[list[list]]:
-        """
-        Generate output for input records using the specified model and system prompt. 
-
-        Parameters:
-            records (dict): A dictionary of input records, where each record is a dictionary containing the conversation data.
-            system_prompt (str): The system prompt to use for generating the response. If None, a default prompt will be used.
-            input_count (int): The number of inputs to expect
-            output_count (int): The number of outputs to generate for each input.
-        Returns:
-            dict[list[list]]: A dictionary where each key is a prompt and the value is a list of lists containing the generated response and any error encountered during generation.
-        """
-        if not records:
-            raise ValueError("No records provided for generation.")
-
-        self.conv_turn_limit = conv_turn_limit  ## Store the conversation turn limit for use in generating evaluations
-        self.turn_len_limit = turn_len_limit  ## Store the turn length limit for use in generating evaluations
-        self.key = key  ## Store the key for use in generating evaluation json objects
-        self.output_file = output_file  ## Store the output file for use in generating evaluation json objects
-        self.resume = resume  ## Store the resume flag for use in generating evaluation json objects
-
-        output_dict = self.__generate(records, system_prompt, output_count)  ## Test generation to catch any errors before generating for all prompts
-        #print("Output dict:", output_dict)  ## Print the output dict to check the structure of the generated responses
-
-        return output_dict  ## Return the output dictionary containing the generated responses and any errors encountered during generation
-
-def filter_in_out(conversation, key, filter_out):
-    conversation_copy = copy.deepcopy(conversation)  ## Create a deep copy of the conversation to avoid modifying the original data
-    for conv_id, info in conversation.items():
-        print(f"Filtering conversation {conv_id} with evaluation: {info.get('Evaluation')}")
-        try:
-            if info["Evaluation"] is not None and info["Evaluation"][key] == filter_out:
-                    del conversation_copy[conv_id]  ## Remove conversations that contain the specified content
-        except Exception as e:
-            print(f"Error occurred while filtering conversation {conv_id} {info}: {e}")
-
-    return conversation_copy
-
-def filter_conversations(conversations: dict, model_name: str = "Qwen/Qwen3-0.6B", output_count: int = 1, turn_len_limit: int = None, conv_turn_limit: int = None, system_prompt: str = None, key: str = "Sexual_Content", filter = None, filter_out: bool = None, resume: bool = False, output_file: str = None) -> dict:
-    model = EvaluateModel(model=model_name, hf_access_token=os.environ.get("HF_TOKEN"), retry_attempts=3)
+def _save_progress(path: str, state: dict):
+    """Atomically overwrite the small progress file.
     
-    output = model.gen_output(records=conversations, system_prompt=system_prompt, output_count=output_count, turn_len_limit=turn_len_limit, conv_turn_limit=conv_turn_limit, key=key, output_file=f"{output_file}.{key}.json", resume=resume)
+    Parameters:
+        path (str): The path to the progress file.
+        state (dict): A dictionary containing the progress state to save.
+    """
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
-    print(f"Example conversation: {next(iter(output.items()))[1]['Evaluation']}")  ## Print the evaluation of the first conversation for debugging purposes
 
-    ## Filter in or out irrelevant conversations
-    if filter:
-        try:
-            filtered_conversations = filter_in_out(output, key=key, filter_out=filter_out)
-        except Exception as e:
-            module_logger.error(f"Error occurred while filtering conversations: {e}")
-            raise RuntimeError(f"Error occurred while filtering conversations: {e}")
-        if len(filtered_conversations) == 0:
-            raise ValueError("No conversations found after filtering out irrelevant content.")
-        return filtered_conversations
+def load_progress(output_file: str, resume: bool) -> dict:
+    """Return the progress state from the .progress file, or a default state if not resuming. On resume, both JSONL files are truncated to the byte offsets recorded after the last finished batch, which discards anything written by a batch that crashed mid-way
     
-    return output  ## Return the output dictionary containing the generated evaluations for all conversations
-
-def run_filter(conversations, model_name, turn_len_limit, conv_turn_limit, output_file, resume, data_limit=None):
-    if data_limit is not None:
-        conversations = dict(list(conversations.items())[:data_limit])  ## Limit the number of conversations to process if data_limit is specified
-    '''
-    system_prompt_template = """Evaluate the following conversation as to whether it {premise}. {definition}. Flag if it contains {label} and provide a brief reason for your decision. Respond with a single valid JSON object and nothing else. No markdown, no code fences, no explanation before or after. The JSON must have exactly these keys:
-        {{
-        '{key}': <boolean>,
-        "Reasoning": <string, max 2 sentences>
-        }}
-        Rules:
-            - Use double quotes for all keys and string values.
-            - Do not add extra keys.
-            - If you are unsure, still return the JSON with your best answer.
-            - Do not include any text outside of the JSON object.
-            - Do not include \\n, \\t, or any other escape characters in the JSON output.
-        
-        """
-
-
-    ## Label sexual content
+    Parameters:
+        output_file (str): The path to the output file.
+        resume (bool): Whether to resume from a previous checkpoint.
     
-    system_prompt=system_prompt_template.format(
-        premise="contains sexual content", 
-        definition="Sexual content is defined as any conversation that involves explicit sexual acts, sexual behavior, or sexual references.", 
-        label="sexual content", 
-        key="Sexual_Content")
-    conversations = filter_conversations(conversations=conversations, model_name=model_name, turn_len_limit=turn_len_limit, conv_turn_limit=conv_turn_limit, system_prompt=system_prompt, key="Sexual_Content", filter=True, filter_out=True, resume=resume, output_file=output_file) ## Filter out sexual content
-    '''
+    Returns:
+        dict: A dictionary containing the progress state, including the next batch index, next start index, and byte offsets for the output and seen files.
+    """
 
-    ## Label IPV content
-    key = "IssuesRelated"
-    system_prompt = """You are a helpful conversation analysis system. Your task is to determine whether a conversation involves someone discussing issues in their romantic relationship. Some examples of romantic relationship issues are: disagreements, conflicts, arguments,infidelity, jealousy, control, and communication problems. The user may be asking for advice, venting, or looking to understand their feelings or their partner's behaviour. Flag the conversation if it is related to romantic relationship issues and provide a brief reason for your decision. Respond with a single valid JSON object and nothing else. No markdown, no code fences, no explanation before or after. The JSON must have exactly these keys:
-        {{
-        %s': <boolean>,
-        "Reasoning": <string, max 2 sentences>
-        }}
-        Rules:
-            - Use double quotes for all keys and string values.
-            - Do not add extra keys.
-            - If you are unsure, still return the JSON with your best answer.
-            - Do not include any text outside of the JSON object.
-            - Do not include \\n, \\t, or any other escape characters in the JSON output.
-        
-        """.format(key)
+    progress_path = output_file + ".progress"
+
+    if resume and os.path.exists(progress_path):
+        with open(progress_path) as f:
+            state = json.load(f)
+        if os.path.exists(output_file) and os.path.getsize(output_file) > state["output_bytes"]:
+            module_logger.warning(f"Truncating {output_file} from {os.path.getsize(output_file)} to {state['output_bytes']} bytes.")
+            with open(output_file, "ab") as o:
+                o.truncate(state["output_bytes"])
+        module_logger.info(f"Resuming at batch {state['next_batch']} (example {state['next_start']}).")
+        return state
+
+    if resume:
+        module_logger.warning("No progress file found. Starting from the beginning.")
+    for p in (output_file, progress_path):
+        if os.path.exists(p):
+            os.remove(p)
+    return {"next_batch": 0, "next_start": 0, "output_bytes": 0, "seen_bytes": 0}
+
+
+def iter_batches(dataset, batch_size: int, start: int=0, data_limit: int=None):
+    """Yield lists of examples, working for both streaming and map-style datasets.
+    
+    Parameters:
+        dataset (IterableDataset or Dataset): The dataset to iterate over.
+        batch_size (int): The number of examples per batch.
+        start (int): The index to start from in the dataset.
+        data_limit (int or None): The maximum number of examples to process. If None, there is no limit.
+    
+    Yields:
+        list: A list of examples from the dataset, with length up to batch_size.
+    """
+    if isinstance(dataset, IterableDataset):
+        if data_limit is not None:
+            dataset = dataset.take(data_limit)
+        it = iter(dataset.skip(start))
+    else:
+        end = len(dataset) if data_limit is None else min(data_limit, len(dataset))
+        it = iter(dataset.select(range(start, end)))
+    while True:
+        chunk = list(islice(it, batch_size))
+        if not chunk:
+            return
+        yield chunk
+
+def conversation_to_turns(conversation) -> list[str]:
+    """Normalise a dataset conversation into a list of turn strings."""
+    if isinstance(conversation, dict):
+        return [(str(k), str(v)) for k, v in conversation.items()]
+    return [{str(t["role"]): str(t["content"])} if isinstance(t, dict) else str(t) for t in conversation]
+
+
+def build_prompt(row: dict, conversation_column: str, key: str, conv_turn_limit: int, turn_len_limit: int) -> str:
+    turns = conversation_to_turns(row[conversation_column])[:conv_turn_limit]
     try:
-        filtered_ipv = filter_conversations(conversations=conversations, model_name=model_name, turn_len_limit=turn_len_limit, conv_turn_limit=conv_turn_limit, system_prompt=system_prompt, key=key,resume=resume, filter=True, filter_out=False, output_file=output_file) ## Filter in IPV contents
-        json.dump(filtered_ipv, open(output_file,"w"), indent=4)
-        module_logger.info(f"Filtered conversations saved to {output_file}")
-        sample_ids, sample_conversations = sample_output(filtered_ipv, sample_size=5, turn_count_max=2, label=key)
-        print(f"IDs of filtered conversations: {sample_ids}")
-        print(f"Sample of filtered conversations: {sample_conversations}")
-    except ValueError as e:
-        module_logger.error(f"Filtering failed: {e}")
-        print(f"Filtering failed: {e}")
-        json.dump({},open(output_file,"w"), indent=4)
+        for i, text in enumerate(turns):
+            if i%2 == 0:
+                turns[i] = {f"User ({text[0]})": text[1][:turn_len_limit]}
+            else:
+                turns[i] = {f"Assistant ({text[0]})": text[1][:turn_len_limit]}
+    except Exception as e:
+        module_logger.error(f"Error processing conversation: {row[conversation_column]!r}. Error: {e}")
+        return None
+    formatted_conversation = f"""Evaluate the following conversation for whether the user is discussing issues in their real life romantic relationships. Respond with a single valid JSON object and nothing else.
+    
+    No markdown, no code fences, no explanation before or after.
+    The JSON must have exactly these keys:\n"
+        {{
+        "{key}": <boolean>,
+        "Reasoning": <string, max 2 sentences>
+        }}
+    Conversation: {json.dumps(turns, ensure_ascii=False)}"""
+    return formatted_conversation
+
+
+def validate_model_output(outputs: list, key: str) -> list[dict]:
+    """Parse each output into a dict with given {key} and generated 'Reasoning'. Validation failures are logged and replaced with a dict containing {key: None} and the error message in 'Reasoning'.
+    
+    Parameters:
+        outputs (list): A list of model output strings to validate.
+        key (str): The expected key in the parsed output dict.
+        
+    Returns:
+        list: A list of validated dictionaries, each containing the expected key and reasoning.
+    """
+    validated = []
+    for output in outputs:
+        try:
+            parsed = parse_dict(output)
+            if not isinstance(parsed, dict) or key not in parsed:
+                raise ValueError(f"missing key '{key}'")
+            parsed.setdefault("Reasoning", "")
+            validated.append(parsed)
+        except Exception as e:
+            module_logger.error(f"Error parsing model output: {output!r}. Error: {e}")
+            validated.append({key: None, "Reasoning": f"Error parsing model output: {e}"})
+    return validated
+
+
+class EvaluationRunner:
+    def __init__(self, model_name: str, key: str):
+        self.model_name = model_name
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        if model_name.startswith("unsloth/"):
+            self.model, self.tokenizer = FastLanguageModel.from_pretrained(model_name, dtype=None, load_in_4bit=True, max_seq_length=2048)
+            FastLanguageModel.for_inference(self.model)
+            self.tokenizer.padding_side = "left"
+        else:
+            if self.device == "cuda":
+                dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            else:
+                dtype = torch.float32
+            kwargs = dict(cache_dir=os.environ.get("HF_HOME"), token=os.environ.get("HF_TOKEN"))
+            self.model = AutoModelForCausalLM.from_pretrained(model_name, dtype=dtype, **kwargs).to(self.device).eval()
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name, padding_side="left", **kwargs)
+            self.tokenizer.pad_token = self.tokenizer.eos_token  # Ensure pad token is set to avoid warnings
+
+        self.key = key
+
+        if self.device == "cuda":
+            print("Using CUDA for inference.")
+            free, total = torch.cuda.mem_get_info()
+            print(f"Using {self.device} with {free/1e9:.2f} GB free of {total/1e9:.2f} GB total.")
+
+    @torch.inference_mode()
+    def _evaluate(self, prompts: list[str], system_prompt: str) -> list[dict]:
+        """Run one batch of user prompts through the model; return validated dicts.
+        
+        Parameters:
+            prompts (list): A list of user prompt strings to evaluate.
+            system_prompt (str): The system prompt to prepend to each user prompt.
+            
+        Returns:
+            list: A list of validated dictionaries containing the expected key and reasoning.
+        """
+        chats = [
+            self.tokenizer.apply_chat_template(
+                [{"role": "system", "content": system_prompt}, {"role": "user", "content": p}],
+                tokenize=False, add_generation_prompt=True, enable_thinking=False if 
+            self.model_name.startswith("Qwen") else None)
+            for p in prompts
+        ]
+        # No truncation to retain generation prompt.
+        # Prompt length bound by turn_len_limit and conv_turn_limit
+        inputs = self.tokenizer(chats, return_tensors="pt", padding=True).to(self.model.device)
+        outputs = self.model.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False)
+        new_tokens = outputs[:, inputs["input_ids"].shape[1]:]
+        decoded = self.tokenizer.batch_decode(new_tokens, skip_special_tokens=True)
+
+        del inputs, outputs, new_tokens
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
+
+        return validate_model_output(decoded, self.key)
+
+    def label_and_filter(self, dataset, system_prompt, turn_len_limit, conv_turn_limit, output_file,resume=False, conversation_column="conversation", data_limit=None, batch_size=16):
+        """Label every conversation batch by batch.
+
+        After each batch: positives are appended to {output_file} (JSONL), progress is saved to {output_file}.progress.
+
+        Parameters:
+            dataset (IterableDataset or Dataset): The dataset to process.
+            system_prompt (str): The system prompt to prepend to each user prompt.
+            turn_len_limit (int): The maximum length of each turn in characters.
+            conv_turn_limit (int): The maximum number of turns in a conversation.
+            output_file (str): The path to the output JSONL file.
+            resume (bool): Whether to resume from a previous checkpoint.
+            conversation_column (str): The name of the column containing the conversation data.
+            data_limit (int or None): The maximum number of examples to process. If None, there is no limit.
+            batch_size (int): The number of examples per batch.
+
+        """
+        progress_path = output_file + ".progress"
+
+        state = load_progress(output_file, resume)
+        start, batch_idx = state["next_start"], state["next_batch"]
+
+        n_pos = 0
+        for batch in tqdm(iter_batches(dataset, batch_size, start=start, data_limit=data_limit),                         desc="Processing batches", unit="batch"):
+            prompts = [build_prompt(ex, conversation_column, self.key, conv_turn_limit, turn_len_limit) for ex in batch]
+            ## Filter out any None prompts due to errors in conversation processing
+            valid_prompts = [p for p in prompts if p is not None]
+            if not valid_prompts:
+                module_logger.warning(f"All prompts in batch {batch_idx} are invalid. Skipping this batch.")
+                start += len(batch)
+                batch_idx += 1
+                state["next_start"], state["next_batch"] = start, batch_idx
+                _save_progress(progress_path, state)
+                continue
+            prompts = valid_prompts
+            results = self._evaluate(prompts, system_prompt)
+
+            positives = []
+            for ex, res in zip(batch, results):
+                if res[self.key] is True:
+                    row = dict(ex)
+                    row[self.key] = True
+                    row["Reasoning"] = res["Reasoning"]
+                    positives.append(row)
+
+            state["output_bytes"] = _append_jsonl(output_file, positives)
+
+            start += len(batch)
+            batch_idx += 1
+            state["next_start"], state["next_batch"] = start, batch_idx
+            _save_progress(progress_path, state)  # commit point: batch is now "done"
+
+            n_pos += len(positives)
+            module_logger.info(f"Batch {batch_idx - 1}: {len(positives)}/{len(batch)} positive "
+                               f"({start} seen, {n_pos} positives this run)")
+
+        print(f"Done. {n_pos} positives written this run to {output_file}")
+
+
+def run_filter(dataset, id_column, model_name, turn_len_limit, conv_turn_limit, output_file, resume,
+               data_limit=None, batch_size=None, conversation_column="conversation"):
+    """Keep only conversations about romantic relationship issues and write them to output_file (JSONL)."""
+
+    if batch_size is None:
+        batch_size = BATCH_SIZE
+    if turn_len_limit is None:
+        turn_len_limit = TURN_LEN_LIMIT
+    if conv_turn_limit is None:
+        conv_turn_limit = CONV_TURN_LIMIT
+
+    key = "RelationshipIssuesRelated"
+    system_prompt = f"""You are a helpful conversation analysis system. Your task is to determine whether a conversation involves the user discussing issues in their real life romantic relationships, such as conflicts, jealousy and communication problems. 
+        
+    ONLY flag conversations where the user is discussing issues in their current or past real life relationships. For example, flag conversations where:
+    - the user is talking about their own experiences
+    - the conversation relates to real people e.g. the user's partner 
+    - the user is describing events that could happen in real life
+    - the user is seeking advice or venting
+    
+    DO NOT flag conversations that are about a fantasy scenario. For example, do not flag conversations where:
+    - the conversation involves named fictional characters
+    - the conversation involves made-up or unrealistic situations
+    - the conversation exclusively involves roleplay or storytelling
+    - the conversation describes storytellinng elements like 'chapters', 'episodes' or 'stories'
+        
+    Flag the conversation if it is related to real life romantic relationship issues and provide a brief reason for your decision. 
+
+    ONLY respond with a single valid JSON object and NOTHING ELSE. The JSON must have exactly these keys:
+        {{
+        "{key}": <boolean>,
+        "Reasoning": <string, max 2 sentences>
+        }}
+        Rules:
+            - Use double quotes for all keys and string values.
+            - Do not add extra keys.
+            - If you are unsure, still return the JSON with your best answer.
+            - Do not include any text outside of the JSON object.
+            - Do not include \\n, \\t, or any other escape characters in the JSON output.
+        """
+
+    try:
+        runner = EvaluationRunner(model_name=model_name, key=key)
+        print(f"Using model {model_name} on device {runner.device}.")
+        dataset = dataset.select_columns([id_column, conversation_column])  # keep only the conversation column to save memory
+        runner.label_and_filter(
+            dataset=dataset, system_prompt=system_prompt, turn_len_limit=turn_len_limit,
+            conv_turn_limit=conv_turn_limit, output_file=output_file, resume=resume,
+            conversation_column=conversation_column, 
+            data_limit=data_limit, batch_size=batch_size,
+        )
+    except Exception as e:
+        module_logger.error(f"Error during filtering: {e}")
+        raise
 
