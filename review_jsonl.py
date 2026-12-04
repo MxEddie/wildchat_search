@@ -44,8 +44,13 @@ def main() -> None:
     kept = skipped = 0
     mode = "a" if args.append or args.start > 1 else "w"
 
+    # ## Remove by ID if in FINAL_SEARCH/matched_wildchat.jsonl
+    with open("FINAL_SEARCH/matched_wildchat.jsonl", "r", encoding="utf-8") as f:
+        matched_ids = {json.loads(line)["id"] for line in f if line.strip()}
+
     with open(args.input, "r", encoding="utf-8") as fin, \
          open(args.output, mode, encoding="utf-8") as fout:
+
 
         seen = 0  # counts non-empty lines
         for raw in fin:
@@ -54,6 +59,10 @@ def main() -> None:
                 continue
             seen += 1
             if seen < args.start:
+                continue
+
+            if json.loads(raw).get("id") in matched_ids:
+                skipped += 1
                 continue
 
             print("\n" + "=" * 70)
